@@ -4,7 +4,8 @@
 ================================================================================
 Author : Senior Python / AI Engineer (generated)
 Purpose: A single-file, modular Streamlit app that implements:
-    1. Configuration & environment handling (Streamlit Secrets / sidebar)
+    1. Configuration & environment handling (.env file via python-dotenv,
+       OS environment variables, or Streamlit Secrets — no user input required)
     2. Secure user authentication (SQLite + SHA-256 password hashing)
     3. Multi-format data ingestion (JSON, Markdown, PDF)
     4. PDF parsing via LlamaParse with a PyPDF2/pdfplumber fallback
@@ -37,6 +38,14 @@ from datetime import datetime
 
 import streamlit as st
 import pandas as pd
+
+# --- Environment variable loading (.env) ---
+try:
+    from dotenv import load_dotenv
+    load_dotenv()  # loads variables from a local .env file into os.environ
+    DOTENV_AVAILABLE = True
+except ImportError:
+    DOTENV_AVAILABLE = False
 
 # --- PDF parsing fallback libraries ---
 try:
@@ -625,30 +634,49 @@ def process_and_store_document(raw_text: str, source_name: str, file_type: str,
 # ==============================================================================
 def get_api_keys() -> dict:
     """
-    Retrieves GROQ_API_KEY and LLAMA_PARSE_KEY, preferring Streamlit Secrets
-    and falling back to sidebar text inputs for local/dev usage.
+    Retrieves GROQ_API_KEY and LLAMA_PARSE_KEY silently from the environment.
+    Resolution order:
+      1. Variables loaded from a local '.env' file (via python-dotenv), which
+         populates os.environ at import time.
+      2. Variables already present in the OS environment (e.g. set by the
+         deployment platform / container / CI secrets).
+      3. Streamlit Secrets (st.secrets), as a final fallback for platforms
+         like Streamlit Community Cloud that don't support .env files.
+
+    IMPORTANT: The end user is NEVER prompted for these keys — there is no
+    sidebar input. If a key is missing, functions that need it (LlamaParse,
+    Groq) will raise a clear, specific error at the point of use.
     """
     try:
-        groq_key = ""
-        llama_key = ""
+        groq_key = os.environ.get("GROQ_API_KEY", "")
+        llama_key = os.environ.get("LLAMA_PARSE_KEY", "")
 
-        # Attempt to read from st.secrets first (production deployment).
-        try:
-            groq_key = st.secrets.get("GROQ_API_KEY", "")
-            llama_key = st.secrets.get("LLAMA_PARSE_KEY", "")
-        except Exception:
-            # st.secrets may not exist locally (no secrets.toml) - that's fine.
-            pass
+        # Fallback to Streamlit Secrets if not found in the environment.
+        if not groq_key or not llama_key:
+            try:
+                if not groq_key:
+                    groq_key = st.secrets.get("GROQ_API_KEY", "")
+                if not llama_key:
+                    llama_key = st.secrets.get("LLAMA_PARSE_KEY", "")
+            except Exception:
+                # st.secrets may not exist locally (no secrets.toml) - that's fine.
+                pass
 
-        st.sidebar.markdown("### 🔑 API Configuration")
-        groq_key = st.sidebar.text_input(
-            "GROQ_API_KEY", value=groq_key, type="password",
-            help="Required for LLM generation via Groq Cloud.",
-        )
-        llama_key = st.sidebar.text_input(
-            "LLAMA_PARSE_KEY", value=llama_key, type="password",
-            help="Optional - used for advanced PDF table/chart parsing.",
-        )
+        # Surface a one-time, non-blocking notice in the sidebar so the user
+        # (or the developer debugging deployment) knows the key status,
+        # without ever asking them to type a key in.
+        with st.sidebar:
+            st.markdown("### 🔑 API Key Status")
+            st.write("GROQ_API_KEY:", "✅ Loaded" if groq_key else "❌ Missing")
+            st.write("LLAMA_PARSE_KEY:", "✅ Loaded" if llama_key else "⚠️ Missing (PDF fallback will be used)")
+            if not DOTENV_AVAILABLE:
+                st.caption("Note: 'python-dotenv' is not installed, so .env files are not being read "
+                           "automatically. Install it or set the variables in your OS/host environment.")
+
+        if not groq_key:
+            st.error("Error in function 'get_api_keys': GROQ_API_KEY was not found in the .env file, "
+                      "environment variables, or Streamlit Secrets. The QA/chat feature will not work "
+                      "until it is set.")
 
         return {"groq_key": groq_key, "llama_key": llama_key}
     except Exception as e:
